@@ -149,8 +149,108 @@ def import_fc6_model(context, filepath, import_lod='0', mesh_scale=1.0):
     return {'FINISHED'}
 
 
+class FCM_OT_ImportFC6CMF(bpy.types.Operator, ImportHelper):
+    """Import a Far Cry 6 combined move file (.move.bin) as an animation state machine tree"""
+    bl_idname = "import_scene.move_fc6"
+    bl_label = "Far Cry 6 Move Importer (.move.bin)"
+    bl_description = "Import a Far Cry 6 combined move file and visualize the animation state machine"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    filename_ext = ".bin"
+    filter_glob: StringProperty(default="*.bin", options={'HIDDEN'})
+
+    def execute(self, context):
+        return import_fc6_cmf(context, self.filepath, self)
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+
+def import_fc6_cmf(context, filepath, operator):
+    """Import an FC6 combined move file and visualize the animation state machine."""
+    from ..Far_Cry_4.import_move_fc4 import (
+        parse_move_file, get_class_name, MoveNode
+    )
+
+    vlog.reset()
+    vlog.log(f"FC6 CMF Import: {os.path.basename(filepath)}")
+
+    try:
+        result = parse_move_file(filepath)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        operator.report({'ERROR'}, f"Failed to parse: {exc}")
+        return {'CANCELLED'}
+
+    if result is None:
+        operator.report({'ERROR'}, "Failed to parse move file")
+        return {'CANCELLED'}
+
+    vlog.log(f"  Version: {result.version} ({result.game})")
+    vlog.log(f"  File type: {result.file_type}")
+    vlog.log(f"  Nodes: {len(result.nodes)}")
+
+    # Create an empty to represent the state machine root
+    tree_name = os.path.splitext(os.path.basename(filepath))[0]
+    root_obj = bpy.data.objects.new(f"{tree_name}_StateMachine", None)
+    root_obj.empty_display_type = 'PLAIN_AXES'
+    context.collection.objects.link(root_obj)
+    root_obj.select_set(True)
+    context.view_layer.objects.active = root_obj
+
+    # Recursively create empties for each node
+    def create_node_hierarchy(node, parent_obj, depth=0):
+        """Create a Blender empty for a MoveNode and its children."""
+        # Get human-readable class name
+        class_name = get_class_name(node.class_type)
+
+        # Create empty for this node
+        empty_name = f"{class_name}_{node.class_type}"
+        empty = bpy.data.objects.new(empty_name, None)
+        empty.empty_display_type = 'SINGLE_ARROW' if node.children else 'PLAIN_AXES'
+        empty.empty_display_size = 0.3
+        context.collection.objects.link(empty)
+
+        # Parent to parent object
+        empty.parent = parent_obj
+
+        # Store node info as custom properties
+        empty['class_type'] = node.class_type
+        empty['class_name'] = class_name
+        if 'anim_id' in node.params:
+            empty['anim_id'] = node.params['anim_id']
+        if 'anim_param' in node.params:
+            empty['anim_param'] = node.params['anim_param']
+        if 'children_count' in node.params:
+            empty['children_count'] = node.params['children_count']
+        if 'header_a' in node.params:
+            empty['header_a'] = node.params['header_a']
+        if 'header_b' in node.params:
+            empty['header_b'] = node.params['header_b']
+        if 'blend_param' in node.params:
+            empty['blend_param'] = node.params['blend_param']
+
+        # Recurse into children
+        for child in node.children:
+            create_node_hierarchy(child, empty, depth + 1)
+
+        return empty
+
+    # Create hierarchy for each root node
+    created_count = 0
+    for node in result.nodes:
+        create_node_hierarchy(node, root_obj)
+        created_count += 1
+
+    vlog.log(f"\nImport complete: {created_count} root node(s), {len(result.nodes)} total")
+    return {'FINISHED'}
+
+
 classes = (
     XBG_OT_ImportFC6,
+    FCM_OT_ImportFC6CMF,
 )
 
 
@@ -168,3 +268,4 @@ def unregister():
 
 def menu_func_import(self, context):
     self.layout.operator(XBG_OT_ImportFC6.bl_idname, text="Far Cry 6 Model (.xbg)")
+    self.layout.operator(FCM_OT_ImportFC6CMF.bl_idname, text="Far Cry 6 Move (.move.bin)")
